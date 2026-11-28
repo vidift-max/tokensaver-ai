@@ -102,12 +102,162 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' }
-          $run = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/44192932167"
-          $artifacts = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/44192932167/artifacts"
-          $artifact = $artifacts.artifacts | Where-Object { $_.id -eq 14376783563 }
-          if ($run.conclusion -ne 'success' -or -not $artifact -or $artifact.expired -or $artifact.digest -ne 'sha256:f6d98fd7c7370f1dcb41010c7db9d549c07f13743dd43e08589d4d93762e730b') { throw 'R4_REAL_APPCONTAINER_EVIDENCE_INVALID' }
-          @('R4_APP_CONTAINER_EVIDENCE=PASS','R4_RUN_ID=44192932167','R4_ARTIFACT_ID=14376783563','R4_ARTIFACT_SHA256=f6d98fd7c7370f1dcb41010c7db9d549c07f13743dd43e08589d4d93762e730b') | Out-File "$env:RUNNER_TEMP/r4-appcontainer-evidence.txt"
+          $repo = $env:GITHUB_REPOSITORY
+          $branch = 'mission/phone-02-p238-b-oidc'
+          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $runsUri = "https://api.github.com/repos/$repo/actions/workflows/421927116/runs?branch=$([uri]::EscapeDataString($branch))&per_page=100"
+          $runs = Invoke-RestMethod -Headers $headers -Uri $runsUri
+          $r4Run = $runs.workflow_runs | Where-Object { $_.head_branch -eq $branch -and $_.conclusion -eq 'success' } | Sort-Object created_at -Descending | Select-Object -First 1
+          if (-not $r4Run) { throw 'R4_SUCCESSFUL_RUN_NOT_FOUND' }
+          $compareUri = 'https://api.github.com/repos/' + $repo + '/compare/' + $r4Run.head_sha + '...' + $env:GITHUB_SHA
+          $compare = Invoke-RestMethod -Headers $headers -Uri $compareUri
+          if ($compare.status -notin @('ahead','identical')) { throw 'R4_EVIDENCE_NOT_ANCESTOR_OF_R5_COMMIT' }
+          $artifactsUri = "https://api.github.com/repos/$repo/actions/runs/$($r4Run.id)/artifacts?per_page=100"
+          $artifacts = Invoke-RestMethod -Headers $headers -Uri $artifactsUri
+          $expectedName = "phone02-p238b-r4-fail-closed-$($r4Run.id)-$($r4Run.run_attempt)"
+          $artifact = $artifacts.artifacts | Where-Object { $_.name -eq $expectedName -and -not $_.expired } | Select-Object -First 1
+          if (-not $artifact -or $artifact.digest -notmatch '^sha256:[0-9a-f]{64}
+      - name: Static identity and R5 security gate
+        id: r5-static-gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $provision = Get-Content 'services/phone-supervisor/SupervisorCredentialProvisioningR5.cpp' -Raw
+          $supervisor = Get-Content 'services/phone-supervisor/phone_supervisor.cpp' -Raw
+          $harness = Get-Content 'scripts/phone-02-r5-oidc-e2e.ps1' -Raw
+          $workflow = Get-Content '.github/workflows/phone-02-r5-oidc-build.yml' -Raw
+          $rpcIdl = Get-Content 'services/phone-supervisor/phone_supervisor_rpc.idl' -Raw
+          $rpcClient = Get-Content 'services/phone-supervisor/phone_supervisor_client.cpp' -Raw
+          if ($provision -notmatch 'BOOL reverted\s*=\s*RevertToSelf\(\)' -or $provision -notmatch 'PROVISION_PIPE_REVERT_FAILED_ERROR_' -or $provision -notmatch 'DisconnectNamedPipe\(pipe\);\s*break;') { throw 'F1_REVERTTOSELF_FAIL_CLOSED_STATIC_FAIL' }
+          if ($supervisor -notmatch 'SUPERVISOR_OIDC_TOKEN_EXCHANGE=PASS' -or $supervisor -notmatch 'RPC_AUTH_EXCHANGE_CALLED=NO') { throw 'F2_OIDC_RPC_MARKERS_STATIC_FAIL' }
+          if ($harness -notmatch 'KEYCLOAK_HTTP_LISTENER_OWNER_UNKNOWN' -or $harness -notmatch 'KEYCLOAK_HTTP_DISABLED=PASS' -or $harness -notmatch 'httpListenerOwnerUnknown') { throw 'F3_UNKNOWN_HTTP_LISTENER_FAIL_CLOSED_STATIC_FAIL' }
+          foreach ($pattern in @('RPC_C_AUTHN_WINNT','RPC_C_AUTHN_LEVEL_PKT_PRIVACY','TokenIsAppContainer','TokenAppContainerSid','APPCONTAINER_SID_PIN_MISMATCH','PACKAGE_FULL_PIN_MISMATCH','SameIdentity\(','nonceUsed','ConstantEqual\(','RPC_CLIENT_APPCONTAINER_SID','RPC_CLIENT_USER_SID')) {
+            if ($supervisor -notmatch $pattern) { throw "IDENTITY_BINDING_STATIC_MISSING_$pattern" }
+          }
+          if ($harness -notmatch '\$certPath\s*=\s*\[IO\.Path\]::GetFullPath\(\$cert\)\.Replace\(\[char\]92,\[char\]47\)' -or $harness -notmatch '\$keyPath\s*=\s*\[IO\.Path\]::GetFullPath\(\$key\)\.Replace\(\[char\]92,\[char\]47\)') { throw 'R5_TLS_PATH_NORMALIZATION_STATIC_FAIL' }
+          $pathProbe = [IO.Path]::GetFullPath('C:\phone02-r5\keycloak-good.crt').Replace([char]92,[char]47)
+          if ($pathProbe -cne 'C:/phone02-r5/keycloak-good.crt') { throw 'R5_TLS_PATH_NORMALIZATION_TEST_FAIL' }
+          if (-not $workflow.Contains("if: steps.r5-static-gates.outcome == 'success'") -or -not $workflow.Contains("if: always() && steps.r5-static-gates.outcome == 'success'")) { throw 'R5_RUNTIME_GUARD_MISSING' }
+          if ($rpcIdl -notmatch 'void TeamRoomScenario' -or $rpcIdl -match 'void TeamRoomScenario\([^)]*(token|secret|bearer|operator_key|ai_phone_id|credential)' -or $rpcClient -match 'OIDC_ACCESS_TOKEN|CLIENT_SECRET|ENDPOINT_CREDENTIAL|OPERATOR_KEY|AI_PHONE_ID') { throw 'OIDC_RPC_SECRET_OR_CALLER_ID_BOUNDARY_STATIC_FAIL' }
+          if ($supervisor -notmatch 'TEAM_ROOM_AUTH_EXCHANGE_CALLED=NO' -or $supervisor -notmatch 'realTeamRoomSessionAuthenticated=false' -or $supervisor -notmatch 'RPC_AUTH_EXCHANGE_CALLED=NO') { throw 'OIDC_RPC_BINDING_NOT_IMPLEMENTED_MARKERS_MISSING' }
+          @('F1_REVERTTOSELF=PASS','F2_OIDC_RPC_MARKERS=PASS','F3_HTTP_OWNER_FAIL_CLOSED=PASS','IDENTITY_BINDING_STATIC=PASS','OIDC_RPC_SECRET_BOUNDARY_STATIC=PASS','R5_TLS_PATH_NORMALIZATION=PASS','OIDC_RPC_BINDING=NOT_IMPLEMENTED','R5_RUNTIME_GUARD=PASS') | Out-File "$env:RUNNER_TEMP/r5-static-gates.txt"
+      - name: Run real R5 HTTPS Keycloak client_credentials and DPAPI-NG integration
+        if: steps.r5-static-gates.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & 'scripts/phone-02-r5-oidc-e2e.ps1' -SupervisorExe "$env:RUNNER_TEMP/phone_supervisor.exe" -OidcDll "$env:RUNNER_TEMP/phone_supervisor_oidc_r5.dll" -ClientExe "$env:RUNNER_TEMP/phone_supervisor_client.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'R5_RUNTIME_E2E_FAILED' }
+      - name: Scan sanitized evidence and set final R5 verdict
+        if: always() && steps.r5-static-gates.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'phone02-r5-evidence'
+          $summaryPath = Join-Path $evidence 'r5-summary.txt'
+          if (-not (Test-Path $summaryPath)) { throw 'R5_SUMMARY_MISSING' }
+          $summary = Get-Content $summaryPath -Raw
+          $serviceLog = Join-Path $evidence 'supervisor-r5.log'
+          $clientLog = Join-Path $evidence 'supervisor-client-common.log'
+          if ($summary -notmatch 'R5_RUNTIME_VERDICT=PASS' -or $summary -notmatch 'SECRET_SCAN=PASS' -or $summary -notmatch 'CLEANUP=PASS' -or $summary -notmatch 'R4_APP_CONTAINER_EVIDENCE=PASS') { throw 'R5_RUNTIME_OR_SECRET_OR_CLEANUP_MARKER_MISSING' }
+          if (-not (Test-Path "$env:RUNNER_TEMP/r4-appcontainer-evidence.txt") -or -not (Test-Path "$env:RUNNER_TEMP/r5-powershell-syntax.txt")) { throw 'R4_OR_R5_HARNESS_EVIDENCE_MISSING' }
+          if (-not (Test-Path $serviceLog) -or -not (Test-Path $clientLog)) { throw 'R5_SANITIZED_LOGS_MISSING' }
+          $svc = Get-Content $serviceLog -Raw
+          $cli = Get-Content $clientLog -Raw
+          foreach ($marker in @('CREDENTIAL_STORE_INTEGRATED=PASS','LOCAL_SERVICE=PASS','SERVICE_SID=PASS','CREDENTIAL_PROVISIONED=PASS','DPAPI_NG_SERVICE_SID_BOUND=PASS','CREDENTIAL_PROVISIONING_ADMIN_ONLY=PASS','CREDENTIAL_STORE_READ=PASS','CREDENTIAL_PROTECTED=PASS','OIDC_SECRET_BUFFER_ZEROED=PASS','KEYCLOAK_HTTPS=PASS','OIDC_DISCOVERY=PASS','OIDC_ISSUER_VALID=PASS','CLIENT_CREDENTIALS=PASS','TOKEN_ACQUIRED=PASS','TOKEN_SIGNATURE=PASS','TOKEN_ISSUER=PASS','TOKEN_AUDIENCE=PASS','TOKEN_SCOPE=PASS','TOKEN_EXPIRY=PASS','TOKEN_MEMORY_ONLY=PASS','NEGATIVE_WRONG_SECRET=PASS','NEGATIVE_WRONG_CLIENT=PASS','NEGATIVE_INVALID_SCOPE=PASS','NEGATIVE_BAD_ENDPOINT=PASS','NEGATIVE_TLS=PASS','NEGATIVE_KEYCLOAK_UNAVAILABLE=PASS','NEGATIVE_MALFORMED_RESPONSE=PASS','SUPERVISOR_OIDC_TOKEN_EXCHANGE=PASS','RPC_AUTH_EXCHANGE_CALLED=NO','TOKEN_MEMORY_ZEROED=PASS','CREDENTIAL_REMOVE=PASS','CLEANUP=PASS','R5_VERDICT=PASS')) {
+            if (-not $svc.Contains($marker)) { throw "R5_SERVICE_MARKER_MISSING_$marker" }
+          }
+          foreach ($marker in @('COMMON_PROCESS_REJECT=PASS','COMMON_PROCESS_TEAM_ROOM_REJECT=PASS')) {
+            if (-not $cli.Contains($marker)) { throw "R5_CLIENT_MARKER_MISSING_$marker" }
+          }
+          foreach ($marker in @('KEYCLOAK_HTTP_LISTENER_OWNER_UNKNOWN=PASS','KEYCLOAK_HTTP_DISABLED=PASS','POSTGRESQL_NATIVE_SERVICE_READY=PASS','KEYCLOAK_TEST_CA_TRUSTED=PASS','KEYCLOAK_HOSTNAME_RESOLVES_LOCAL=PASS','CLIENT_SECRET_NOT_IN_REALM_IMPORT_FILE=PASS','KEYCLOAK_CLIENT_CONFIDENTIAL=PASS','KEYCLOAK_SERVICE_ACCOUNT_ENABLED=PASS','KEYCLOAK_SCOPE_AND_AUDIENCE_CONFIGURED=PASS','KEYCLOAK_POSTGRES_REALM_PERSISTED=PASS','BAD_TLS_PROBE_LISTENER_READY=PASS','SUPERVISOR_OIDC_R5_VERDICT=PASS','RPC_TOKEN_EXPOSURE=PASS','CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS','TOKEN_LOG_EXPOSURE=PASS')) {
+            if (-not $summary.Contains($marker)) { throw "R5_HARNESS_MARKER_MISSING_$marker" }
+          }
+          $r4Evidence = Get-Content "$env:RUNNER_TEMP/r4-appcontainer-evidence.txt" -Raw
+          foreach ($marker in @('R4_APP_CONTAINER_EVIDENCE=PASS',"R4_RUN_ID=$env:R4_RUN_ID","R4_HEAD_SHA=$env:R4_HEAD_SHA","R4_ARTIFACT_ID=$env:R4_ARTIFACT_ID","R4_ARTIFACT_SHA256=$env:R4_ARTIFACT_SHA256")) {
+            if (-not $r4Evidence.Contains($marker) -or -not $summary.Contains($marker)) { throw "R4_PROVENANCE_MARKER_MISSING_$marker" }
+          }
+          if ($summary -notmatch 'RPC_TOKEN_EXPOSURE=PASS' -or $summary -notmatch 'CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS' -or $summary -notmatch 'TOKEN_LOG_EXPOSURE=PASS') { throw 'R5_ISOLATION_MARKERS_MISSING' }
+          $files = Get-ChildItem $evidence -File
+          $allText = ($files | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+          if ($allText -match '(?i)eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|client_secret\s*=\s*[^<\s]{12,}|access_token\s*=\s*[^<\s]{12,}') { throw 'R5_ARTIFACT_SECRET_SCAN_FAILED' }
+          $lines = Get-Content $summaryPath | Where-Object { $_ -notmatch '^ARTIFACT_SCAN=' -and $_ -notmatch '^R5_VERDICT=' -and $_ -notmatch '^R4_RUN_ID=' -and $_ -notmatch '^R4_HEAD_SHA=' -and $_ -notmatch '^R4_ARTIFACT_ID=' -and $_ -notmatch '^R4_ARTIFACT_SHA256=' }
+          $lines += "R4_RUN_ID=$env:R4_RUN_ID"
+          $lines += "R4_HEAD_SHA=$env:R4_HEAD_SHA"
+          $lines += "R4_ARTIFACT_ID=$env:R4_ARTIFACT_ID"
+          $lines += "R4_ARTIFACT_SHA256=$env:R4_ARTIFACT_SHA256"
+          $lines += 'ARTIFACT_SCAN=PASS'
+          $lines += 'R5_VERDICT=PASS'
+          $lines | Set-Content $summaryPath -Encoding utf8
+          $hashes = Get-ChildItem $evidence -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() + '  ' + $_.Name }
+          $hashes | Set-Content (Join-Path $evidence 'SHA256SUMS') -Encoding ascii
+          'R5_ARTIFACT_SCAN=PASS' | Out-File "$env:RUNNER_TEMP/r5-artifact-scan.txt"
+          'R5_VERDICT=PASS' | Out-File "$env:RUNNER_TEMP/r5-final-verdict.txt"
+      - uses: actions/upload-artifact@v4
+        id: upload-r5
+        if: always()
+        with:
+          name: phone02-r5-oidc-e2e-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/phone02-r5-evidence/**
+            ${{ runner.temp }}/r5-oidc-exports.txt
+            ${{ runner.temp }}/r5-oidc-dll-sha256.txt
+            ${{ runner.temp }}/r5-supervisor-sha256.txt
+            ${{ runner.temp }}/r5-client-sha256.txt
+            ${{ runner.temp }}/r5-build-verdict.txt
+            ${{ runner.temp }}/r5-powershell-syntax.txt
+            ${{ runner.temp }}/r5-static-gates.txt
+            ${{ runner.temp }}/r4-appcontainer-evidence.txt
+            ${{ runner.temp }}/r5-artifact-scan.txt
+            ${{ runner.temp }}/r5-final-verdict.txt
+          if-no-files-found: warn
+      - name: Record R5 artifact ID and digest
+        if: always()
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ steps.upload-r5.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload-r5.outputs.artifact-digest }}
+        run: |
+          Write-Host "R5_ARTIFACT_ID=$env:ARTIFACT_ID"
+          Write-Host "R5_ARTIFACT_DIGEST=$env:ARTIFACT_DIGEST"
+) { throw 'R4_SANITIZED_ARTIFACT_MISSING_OR_INVALID' }
+          $zipPath = Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence.zip'
+          $extractPath = Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence'
+          try {
+            Invoke-WebRequest -Headers $headers -Uri "https://api.github.com/repos/$repo/actions/artifacts/$($artifact.id)/zip" -OutFile $zipPath
+            $actualDigest = 'sha256:' + (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualDigest -ne $artifact.digest) { throw 'R4_ARTIFACT_DIGEST_MISMATCH' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            if (Test-Path $extractPath) { Remove-Item $extractPath -Recurse -Force }
+            [IO.Compression.ZipFile]::ExtractToDirectory($zipPath,$extractPath)
+            $summaryPath = Join-Path $extractPath 'r4-final-summary.txt'
+            $policyPath = Join-Path $extractPath 'r4-policy-tests.log'
+            if (-not (Test-Path $summaryPath) -or -not (Test-Path $policyPath)) { throw 'R4_EVIDENCE_FILES_MISSING' }
+            $summary = Get-Content $summaryPath -Raw
+            $policy = Get-Content $policyPath -Raw
+            foreach ($marker in @('R4_VERDICT=PASS','VERDICT=PASS','SECRET_ISOLATION=PASS','CLEANUP=PASS','ARTIFACT_SCAN=PASS','R4_POLICY_TESTS=PASS')) {
+              if (-not $summary.Contains($marker)) { throw "R4_SUMMARY_MARKER_MISSING_$marker" }
+            }
+            foreach ($marker in @('R4_SECRET_STORE_ABSENT=PASS','R4_SECRET_ENTRY_MISSING=PASS','R4_SECRET_CIPHERTEXT_CORRUPT=PASS','R4_DPAPI_NG_SYNTHETIC_ROUNDTRIP=PASS','R4_SECRET_PLAINTEXT_INVALID=PASS','R4_VALID_SECRET_WITHOUT_REAL_SESSION=PASS','R4_HEALTH_SUCCESS_NOT_AUTH=PASS','R4_FAKE_MODE_NOT_AUTH=PASS','R4_UNAUTHORIZED_LOCAL_CALLER=PASS','R4_HEALTH_RESULT_CANNOT_CHANGE_AUTHORIZATION=PASS','R4_CLEANUP=PASS','ACCESS_TOKEN_REQUESTED=NO','AUTH_EXCHANGE_CALLED=NO')) {
+              if (-not $policy.Contains($marker)) { throw "R4_POLICY_MARKER_MISSING_$marker" }
+            }
+            $allText = (Get-ChildItem $extractPath -File -Recurse | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+            $secretPattern = '(?i)(client_secret|access_token|refresh_token|endpoint_credential|operator_key|password)\s*[:=]\s*[A-Za-z0-9_./+=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|FAKE-SESSION-TOKEN-NOT-FOR-EXPORT|FAKE-ENDPOINT-CREDENTIAL-NOT-FOR-EXPORT|P2.37-TEST-ONLY-ASSERTION'
+            if ($allText -match $secretPattern) { throw 'R4_ARTIFACT_SECRET_SCAN_FAILED' }
+            $metadata = @(
+              'R4_APP_CONTAINER_EVIDENCE=PASS'
+              "R4_RUN_ID=$($r4Run.id)"
+              "R4_HEAD_SHA=$($r4Run.head_sha)"
+              "R4_ARTIFACT_ID=$($artifact.id)"
+              "R4_ARTIFACT_SHA256=$($artifact.digest)"
+            )
+            $metadata | Set-Content (Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence.txt') -Encoding ascii
+            $metadata | ForEach-Object { Add-Content -Path $env:GITHUB_ENV -Value $_ }
+            $metadata | ForEach-Object { Write-Host $_ }
+          } finally {
+            if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction Stop }
+            if (Test-Path $extractPath) { Remove-Item $extractPath -Recurse -Force -ErrorAction Stop }
+          }
       - name: Static identity and R5 security gate
         shell: pwsh
         run: |
