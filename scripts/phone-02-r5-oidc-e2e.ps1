@@ -120,7 +120,15 @@ function Find-Bytes([byte[]]$haystack,[byte[]]$needle){
 }
 try{
  $r4EvidenceBody=if(Test-Path $r4EvidencePath){Get-Content $r4EvidencePath -Raw}else{''}
- $r4MetadataValid=($r4EvidenceBody.Contains('R4_APP_CONTAINER_EVIDENCE=PASS') -and $r4RunId -match '^\d+
+ $r4MetadataValid=(
+  $r4EvidenceBody.Contains('R4_APP_CONTAINER_EVIDENCE=PASS') -and
+  $r4RunId -match '^\d+' -and
+  $r4HeadSha -match '^[0-9a-f]{40}' -and
+  $r4ArtifactId -match '^\d+' -and
+  $r4ArtifactSha256 -match '^sha256:[0-9a-f]{64}'
+ )
+ Mark 'R4_APP_CONTAINER_EVIDENCE' $r4MetadataValid
+ Mark 'EXPLICIT_BRANCH_GUARD' ($env:GITHUB_REF -eq 'refs/heads/mission/phone-02-p238-b-oidc')
  Mark 'WINDOWS_X64_RUNNER' ($env:RUNNER_OS -eq 'Windows' -and $env:RUNNER_ARCH -eq 'X64')
  Mark 'BUILD_OUTPUTS_PRESENT' ((Test-Path $SupervisorExe) -and (Test-Path $OidcDll) -and (Test-Path $ClientExe))
  Mark 'R5_STORE_PATH_FRESH' (-not(Test-Path $storeRoot))
