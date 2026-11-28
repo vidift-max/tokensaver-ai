@@ -116,7 +116,44 @@ jobs:
           $artifacts = Invoke-RestMethod -Headers $headers -Uri $artifactsUri
           $expectedName = "phone02-p238b-r4-fail-closed-$($r4Run.id)-$($r4Run.run_attempt)"
           $artifact = $artifacts.artifacts | Where-Object { $_.name -eq $expectedName -and -not $_.expired } | Select-Object -First 1
-          if (-not $artifact -or $artifact.digest -notmatch '^sha256:[0-9a-f]{64}
+          if (-not $artifact -or $artifact.digest -notmatch '^sha256:[0-9a-f]{64}') { throw 'R4_SANITIZED_ARTIFACT_MISSING_OR_INVALID' }
+          $zipPath = Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence.zip'
+          $extractPath = Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence'
+          try {
+            Invoke-WebRequest -Headers $headers -Uri "https://api.github.com/repos/$repo/actions/artifacts/$($artifact.id)/zip" -OutFile $zipPath
+            $actualDigest = 'sha256:' + (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualDigest -ne $artifact.digest) { throw 'R4_ARTIFACT_DIGEST_MISMATCH' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            if (Test-Path $extractPath) { Remove-Item $extractPath -Recurse -Force }
+            [IO.Compression.ZipFile]::ExtractToDirectory($zipPath,$extractPath)
+            $summaryPath = Join-Path $extractPath 'r4-final-summary.txt'
+            $policyPath = Join-Path $extractPath 'r4-policy-tests.log'
+            if (-not (Test-Path $summaryPath) -or -not (Test-Path $policyPath)) { throw 'R4_EVIDENCE_FILES_MISSING' }
+            $summary = Get-Content $summaryPath -Raw
+            $policy = Get-Content $policyPath -Raw
+            foreach ($marker in @('R4_VERDICT=PASS','VERDICT=PASS','SECRET_ISOLATION=PASS','CLEANUP=PASS','ARTIFACT_SCAN=PASS','R4_POLICY_TESTS=PASS')) {
+              if (-not $summary.Contains($marker)) { throw "R4_SUMMARY_MARKER_MISSING_$marker" }
+            }
+            foreach ($marker in @('R4_SECRET_STORE_ABSENT=PASS','R4_SECRET_ENTRY_MISSING=PASS','R4_SECRET_CIPHERTEXT_CORRUPT=PASS','R4_DPAPI_NG_SYNTHETIC_ROUNDTRIP=PASS','R4_SECRET_PLAINTEXT_INVALID=PASS','R4_VALID_SECRET_WITHOUT_REAL_SESSION=PASS','R4_HEALTH_SUCCESS_NOT_AUTH=PASS','R4_FAKE_MODE_NOT_AUTH=PASS','R4_UNAUTHORIZED_LOCAL_CALLER=PASS','R4_HEALTH_RESULT_CANNOT_CHANGE_AUTHORIZATION=PASS','R4_CLEANUP=PASS','ACCESS_TOKEN_REQUESTED=NO','AUTH_EXCHANGE_CALLED=NO')) {
+              if (-not $policy.Contains($marker)) { throw "R4_POLICY_MARKER_MISSING_$marker" }
+            }
+            $allText = (Get-ChildItem $extractPath -File -Recurse | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join [Environment]::NewLine
+            $secretPattern = '(?i)(client_secret|access_token|refresh_token|endpoint_credential|operator_key|password)\s*[:=]\s*[A-Za-z0-9_./+=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|FAKE-SESSION-TOKEN-NOT-FOR-EXPORT|FAKE-ENDPOINT-CREDENTIAL-NOT-FOR-EXPORT|P2.37-TEST-ONLY-ASSERTION'
+            if ($allText -match $secretPattern) { throw 'R4_ARTIFACT_SECRET_SCAN_FAILED' }
+            $metadata = @(
+              'R4_APP_CONTAINER_EVIDENCE=PASS'
+              "R4_RUN_ID=$($r4Run.id)"
+              "R4_HEAD_SHA=$($r4Run.head_sha)"
+              "R4_ARTIFACT_ID=$($artifact.id)"
+              "R4_ARTIFACT_SHA256=$($artifact.digest)"
+            )
+            $metadata | Set-Content (Join-Path $env:RUNNER_TEMP 'r4-appcontainer-evidence.txt') -Encoding ascii
+            $metadata | ForEach-Object { Add-Content -Path $env:GITHUB_ENV -Value $_ }
+            $metadata | ForEach-Object { Write-Host $_ }
+          } finally {
+            if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction Stop }
+            if (Test-Path $extractPath) { Remove-Item $extractPath -Recurse -Force -ErrorAction Stop }
+          }
       - name: Static identity and R5 security gate
         id: r5-static-gates
         shell: pwsh
