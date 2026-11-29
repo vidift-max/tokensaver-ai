@@ -53,6 +53,12 @@ bool ProvisionClientSecretThroughAdminPipe(
         if(!connected&&(connectError==ERROR_PIPE_LISTENING||connectError==ERROR_NO_DATA)){
             Sleep(50);continue;
         }
+        BYTE magic[4]{},lengthBytes[4]{},secretBytes[256]{};
+        // A named-pipe server can impersonate only after the client has written data.
+        // Read the first protocol byte before impersonation to avoid a connect/write race.
+        if(!ReadExact(pipe,magic,1,stopEvent)){
+            result=L"PROVISION_PIPE_MAGIC_READ_FAILED";DisconnectNamedPipe(pipe);break;
+        }
         if(!ImpersonateNamedPipeClient(pipe)){result=L"PROVISION_PIPE_IMPERSONATION_FAILED";DisconnectNamedPipe(pipe);break;}
         bool authorized=IsAdminOrSystemClient();
         BOOL reverted=RevertToSelf();
@@ -64,8 +70,7 @@ bool ProvisionClientSecretThroughAdminPipe(
         if(!authorized){
             result=L"PROVISION_PIPE_CALLER_NOT_ADMIN";DisconnectNamedPipe(pipe);break;
         }
-        BYTE magic[4]{},lengthBytes[4]{};BYTE secretBytes[256]{};
-        bool readOk=ReadExact(pipe,magic,4,stopEvent)&&ReadExact(pipe,lengthBytes,4,stopEvent);
+        bool readOk=ReadExact(pipe,magic+1,3,stopEvent)&&ReadExact(pipe,lengthBytes,4,stopEvent);
         DWORD length=0;if(readOk)std::memcpy(&length,lengthBytes,sizeof(length));
         if(!readOk||std::memcmp(magic,"TSR5",4)!=0||length<32||length>sizeof(secretBytes)){
             result=L"PROVISION_PIPE_MESSAGE_INVALID";
