@@ -386,8 +386,9 @@ static void WINAPI ServiceMain(DWORD,LPWSTR*){
       RunR5OidcScenario(*r5Store);
      }else Log(L"CREDENTIAL_PROVISIONING_ADMIN_ONLY=FAIL");
     }else{
-     Log(L"CREDENTIAL_PROVISIONING=FAIL");
      if(provisioningThread.joinable())provisioningThread.join();
+     Log(L"CREDENTIAL_PROVISIONING=FAIL");
+     if(!provisionResult.empty())Log(L"CREDENTIAL_PROVISIONING_REASON="+provisionResult);
     }
    }
   }
