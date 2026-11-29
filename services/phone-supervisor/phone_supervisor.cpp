@@ -70,7 +70,13 @@ static std::wstring ReadValue(const std::wstring&key){std::wifstream f(gConfigPa
 static std::wstring SidText(PSID sid){if(!sid)return L"";LPWSTR p=nullptr;if(!ConvertSidToStringSidW(sid,&p))return L"";std::wstring s=p;LocalFree(p);return s;}
 static bool TokenInfo(HANDLE token,TOKEN_INFORMATION_CLASS cls,std::vector<BYTE>&out){DWORD n=0;GetTokenInformation(token,cls,nullptr,0,&n);if(!n)return false;out.resize(n);return GetTokenInformation(token,cls,out.data(),n,&n)!=FALSE;}
 static bool ServiceSidInToken(){PSID sid=nullptr;if(!ConvertStringSidToSidW(gServiceSid.c_str(),&sid))return false;HANDLE token=nullptr;bool found=false;if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){std::vector<BYTE>b;if(TokenInfo(token,TokenGroups,b)){auto groups=reinterpret_cast<TOKEN_GROUPS*>(b.data());for(DWORD i=0;i<groups->GroupCount;i++)if(EqualSid(groups->Groups[i].Sid,sid)){found=true;break;}}CloseHandle(token);}LocalFree(sid);return found;}
-static bool CurrentProcessIsLocalService(){HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;std::vector<BYTE>b;bool ok=TokenInfo(token,TokenUser,b)&&SidText(reinterpret_cast<TOKEN_USER*>(b.data())->User.Sid)==L"S-1-5-19";CloseHandle(token);return ok;}
+static bool CurrentProcessIsServiceSidAccount(){
+ PSID expected=nullptr;if(!ConvertStringSidToSidW(gServiceSid.c_str(),&expected))return false;
+ HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){LocalFree(expected);return false;}
+ std::vector<BYTE>b;bool ok=false;
+ if(TokenInfo(token,TokenUser,b)){auto* user=reinterpret_cast<TOKEN_USER*>(b.data());ok=EqualSid(user->User.Sid,expected)!=FALSE;}
+ CloseHandle(token);LocalFree(expected);return ok;
+}
 using R5AcquireTokenFn=int(WINAPI*)(const BYTE*,DWORD,BYTE*,DWORD,DWORD*,DWORD*);
 using R5ProbeSecretFn=int(WINAPI*)(const BYTE*,DWORD);
 using R5ProbeFn=int(WINAPI*)();
@@ -84,7 +90,7 @@ static bool RunR5OidcScenario(phone_supervisor::r5::SupervisorCredentialStore& s
  using namespace phone_supervisor::r5;
  bool ok=true;std::wstring reason;SecureBuffer secret;
  if(!store.ReadClientSecret(secret,reason)){Log(L"CREDENTIAL_STORE_READ=FAIL reason="+reason);return false;}
- gR5CredentialLoaded=true;Log(L"CREDENTIAL_STORE_READ=PASS");Log(L"CREDENTIAL_PROTECTED=PASS");Log(L"DPAPI_NG_SERVICE_SID_BOUND=PASS");
+ gR5CredentialLoaded=true;Log(L"CREDENTIAL_STORE_READ=PASS");Log(L"CREDENTIAL_PROTECTED=PASS");Log(L"DPAPI_NG_PROTECTION_SCOPE=LOCAL_USER_SERVICE_SID");Log(L"DPAPI_NG_SERVICE_SID_BOUND=PASS");
  Log(L"CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS");
  HMODULE module=LoadR5OidcModule();if(!module){Log(L"OIDC_DLL_LOAD=FAIL");return false;}
  auto acquire=reinterpret_cast<R5AcquireTokenFn>(GetProcAddress(module,"r5_acquire_token"));
@@ -346,10 +352,12 @@ static void WINAPI ServiceMain(DWORD,LPWSTR*){
  if(gLogHandle!=INVALID_HANDLE_VALUE){LARGE_INTEGER logSize{};if(GetFileSizeEx(gLogHandle,&logSize)&&logSize.QuadPart==0){const BYTE bom[2]={0xFF,0xFE};DWORD bomWritten=0;WriteFile(gLogHandle,bom,sizeof(bom),&bomWritten,nullptr);FlushFileBuffers(gLogHandle);}}
  gExpectedFamily=ReadValue(L"PACKAGE_FAMILY");gExpectedFull=ReadValue(L"PACKAGE_FULL");gExpectedAppSid=ReadValue(L"APPCONTAINER_SID");gRpcAllowedAppSid=ReadValue(L"RPC_CLIENT_APPCONTAINER_SID");gServiceSid=ReadValue(L"SERVICE_SID");gExpectedUserSid=ReadValue(L"USER_SID");gRpcAllowedUserSid=ReadValue(L"RPC_CLIENT_USER_SID");gTeamRoomFakeMode=ReadValue(L"TEAM_ROOM_FAKE_MODE");gTeamRoomTestPhoneId=ReadValue(L"TEAM_ROOM_TEST_AI_PHONE_ID");gTeamRoomTestEndpointId=ReadValue(L"TEAM_ROOM_TEST_ENDPOINT_ID");gTeamRoomTestRecipientId=ReadValue(L"TEAM_ROOM_TEST_RECIPIENT_ID");gTeamRoomHttpsEndpoint=ReadValue(L"TEAM_ROOM_HTTPS_ENDPOINT");gR5TestMode=ReadValue(L"R5_TEST_MODE")==L"1";gCredentialStoreRoot=ReadValue(L"CREDENTIAL_STORE_ROOT");
  if(gExpectedFamily.empty()||gExpectedFull.empty()||gExpectedAppSid.empty()||gRpcAllowedAppSid.empty()||gRpcAllowedUserSid.empty()||gServiceSid.empty()||gExpectedUserSid.empty()||(gR5TestMode&&gCredentialStoreRoot.empty())){Log(L"SERVICE_CONFIG=INVALID");SetState(SERVICE_STOPPED,ERROR_INVALID_DATA);return;}
- if(!CurrentProcessIsLocalService()){Log(L"LOCAL_SERVICE=FAIL");SetState(SERVICE_STOPPED,ERROR_ACCESS_DENIED);return;}
- Log(L"LOCAL_SERVICE=PASS");
+ if(!CurrentProcessIsServiceSidAccount()){Log(L"SERVICE_ACCOUNT=FAIL");SetState(SERVICE_STOPPED,ERROR_ACCESS_DENIED);return;}
+ Log(L"SERVICE_ACCOUNT=PASS");
+ Log(L"SERVICE_SID_AS_USER=PASS");
  if(!ServiceSidInToken()){Log(L"SERVICE_SID_IN_TOKEN=FAIL");SetState(SERVICE_STOPPED,ERROR_ACCESS_DENIED);return;}
- Log(L"SERVICE_IDENTITY=PASS SERVICE_NAME=TokenSaverPhone02Supervisor SERVICE_SID_IN_TOKEN=TRUE ACCOUNT=LocalService");
+ Log(L"SERVICE_SID=PASS");
+ Log(L"SERVICE_IDENTITY=PASS SERVICE_NAME=TokenSaverPhone02Supervisor SERVICE_SID_IN_TOKEN=TRUE SERVICE_SID_AS_USER=TRUE ACCOUNT=NT_SERVICE_VIRTUAL");
  gStopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!gStopEvent){SetState(SERVICE_STOPPED,GetLastError());return;}std::wstring rpcSddl=L"D:P(A;;GA;;;"+gRpcAllowedUserSid+L")(A;;GA;;;"+gRpcAllowedAppSid+L")";
  PSECURITY_DESCRIPTOR sd=nullptr;
  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(rpcSddl.c_str(),SDDL_REVISION_1,&sd,nullptr)){Log(L"RPC_ENDPOINT_ACL=FAIL");SetState(SERVICE_STOPPED,GetLastError());CloseHandle(gStopEvent);return;}

@@ -26,14 +26,26 @@ bool IsValidClientSecret(const BYTE* p,size_t n) {
     return true;
 }
 bool Protect(const std::wstring& serviceSid,const BYTE* plain,size_t plainSize,std::vector<BYTE>& blob,std::wstring& reason) {
+    if(serviceSid.rfind(L"S-1-5-80-",0)!=0){reason=L"SERVICE_SID_INVALID";return false;}
     NCRYPT_DESCRIPTOR_HANDLE descriptor=nullptr;PBYTE output=nullptr;ULONG outputSize=0;
-    const std::wstring protectionDescriptor=L"SID="+serviceSid;
+    // The service runs as NT SERVICE\\TokenSaverPhone02Supervisor. Its TokenUser SID
+    // is verified against serviceSid; DPAPI-NG LOCAL=user therefore binds this blob
+    // to that service-specific virtual account on this machine without AD/KDS.
+    const std::wstring protectionDescriptor=L"LOCAL=user";
     SECURITY_STATUS status=NCryptCreateProtectionDescriptor(protectionDescriptor.c_str(),0,&descriptor);
-    if(status==ERROR_SUCCESS)status=NCryptProtectSecret(descriptor,0,plain,static_cast<ULONG>(plainSize),nullptr,nullptr,&output,&outputSize);
-    if(descriptor)NCryptCloseProtectionDescriptor(descriptor);
-    if(status!=ERROR_SUCCESS || !output || outputSize==0 || outputSize>kMaxBlobBytes) {
-        if(output)LocalFree(output);
-        reason=L"DPAPI_NG_PROTECT_FAILED";return false;
+    if(status!=ERROR_SUCCESS){
+        if(descriptor)NCryptCloseProtectionDescriptor(descriptor);
+        reason=L"DPAPI_NG_DESCRIPTOR_CREATE_FAILED_STATUS_"+std::to_wstring(static_cast<unsigned long>(status));return false;
+    }
+    status=NCryptProtectSecret(descriptor,0,plain,static_cast<ULONG>(plainSize),nullptr,nullptr,&output,&outputSize);
+    NCryptCloseProtectionDescriptor(descriptor);
+    if(status!=ERROR_SUCCESS){
+        if(output){SecureZeroMemory(output,outputSize);LocalFree(output);}
+        reason=L"DPAPI_NG_PROTECT_FAILED_STATUS_"+std::to_wstring(static_cast<unsigned long>(status));return false;
+    }
+    if(!output || outputSize==0 || outputSize>kMaxBlobBytes) {
+        if(output){SecureZeroMemory(output,outputSize);LocalFree(output);}
+        reason=L"DPAPI_NG_PROTECT_OUTPUT_INVALID";return false;
     }
     blob.assign(output,output+outputSize);SecureZeroMemory(output,outputSize);LocalFree(output);
     reason.clear();return true;
@@ -71,6 +83,17 @@ bool CurrentTokenHasEnabledServiceSid(const std::wstring& serviceSid) {
         for(DWORD i=0;i<groups->GroupCount;i++)if(EqualSid(groups->Groups[i].Sid,expected)&&(groups->Groups[i].Attributes&SE_GROUP_ENABLED)){found=true;break;}
     }
     CloseHandle(token);LocalFree(expected);return found;
+}
+bool CurrentTokenUserSidMatchesServiceSid(const std::wstring& serviceSid) {
+    PSID expected=nullptr;if(!ConvertStringSidToSidW(serviceSid.c_str(),&expected))return false;
+    HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){LocalFree(expected);return false;}
+    DWORD needed=0;GetTokenInformation(token,TokenUser,nullptr,0,&needed);
+    std::vector<BYTE> buffer(needed);bool matches=false;
+    if(needed&&GetTokenInformation(token,TokenUser,buffer.data(),needed,&needed)){
+        auto* user=reinterpret_cast<TOKEN_USER*>(buffer.data());
+        matches=EqualSid(user->User.Sid,expected)!=FALSE;
+    }
+    CloseHandle(token);LocalFree(expected);return matches;
 }
 }
 SecureBuffer::~SecureBuffer(){Clear();}
@@ -134,6 +157,7 @@ bool SupervisorCredentialStore::Initialize(std::wstring& reason) {
     if(!EnsureDirectory(L"C:\\ProgramData\\TokenSaver")||
        !EnsureDirectory(L"C:\\ProgramData\\TokenSaver\\Phone02")||
        !EnsureDirectory(root_)){reason=L"STORE_DIRECTORY_CREATE_FAILED";return false;}
+    if(!CurrentTokenUserSidMatchesServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_PRIMARY_USER";return false;}
     if(!CurrentTokenHasEnabledServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_ENABLED_IN_PROCESS_TOKEN";return false;}
     if(!ApplyProtectedDacl(root_,true,reason))return false;
     return VerifyProtectedDacl(root_,reason);
@@ -154,6 +178,8 @@ bool SupervisorCredentialStore::WriteClientSecret(const SecureBuffer& secret,std
     return VerifyProtectedDacl(filePath_,reason);
 }
 bool SupervisorCredentialStore::ReadClientSecret(SecureBuffer& secret,std::wstring& reason) const {
+    if(!CurrentTokenUserSidMatchesServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_PRIMARY_USER";return false;}
+    if(!CurrentTokenHasEnabledServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_ENABLED_IN_PROCESS_TOKEN";return false;}
     if(!VerifyProtectedDacl(root_,reason)||!VerifyProtectedDacl(filePath_,reason))return false;
     HANDLE file=CreateFileW(filePath_.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE){reason=GetLastError()==ERROR_FILE_NOT_FOUND?L"CREDENTIAL_NOT_PROVISIONED":L"STORE_OPEN_FAILED";return false;}
@@ -163,6 +189,8 @@ bool SupervisorCredentialStore::ReadClientSecret(SecureBuffer& secret,std::wstri
     bool result=Unprotect(blob.data(),blob.size(),secret,reason);SecureZeroMemory(blob.data(),blob.size());return result;
 }
 bool SupervisorCredentialStore::RemoveClientSecret(std::wstring& reason) const {
+    if(!CurrentTokenUserSidMatchesServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_PRIMARY_USER";return false;}
+    if(!CurrentTokenHasEnabledServiceSid(serviceSid_)){reason=L"SERVICE_SID_NOT_ENABLED_IN_PROCESS_TOKEN";return false;}
     if(DeleteFileW(filePath_.c_str())||GetLastError()==ERROR_FILE_NOT_FOUND){if(GetFileAttributesW(filePath_.c_str())==INVALID_FILE_ATTRIBUTES){reason.clear();return true;}}
     reason=L"STORE_REMOVE_FAILED";return false;
 }

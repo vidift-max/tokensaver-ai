@@ -9,6 +9,7 @@ $root=Join-Path $env:RUNNER_TEMP 'phone02-r5-oidc'
 $evidence=Join-Path $env:RUNNER_TEMP 'phone02-r5-evidence'
 $serviceDir=Join-Path $root 'service'
 $service='TokenSaverPhone02Supervisor'
+$serviceAccount='NT SERVICE\TokenSaverPhone02Supervisor'
 $realmName='phone02-p238b'
 $clientId='phone02-supervisor-p238b'
 $scopeName='team_room:connect'
@@ -281,9 +282,11 @@ try{
  )
  Set-Content -LiteralPath $config -Value $configLines -Encoding ascii
  $binPath='"'+(Join-Path $serviceDir 'phone_supervisor.exe')+'" --service "'+$config+'"'
- & sc.exe create $service 'binPath=' $binPath 'start=' 'demand' 'obj=' 'NT AUTHORITY\LocalService'|Out-Null
+ & sc.exe create $service 'binPath=' $binPath 'start=' 'demand' 'obj=' $serviceAccount|Out-Null
  if($LASTEXITCODE -ne 0){throw 'SUPERVISOR_SERVICE_CREATE_FAILED'}
  $serviceCreated=$true
+ $serviceConfig=(& sc.exe qc $service 2>&1|Out-String)
+ Mark 'SERVICE_VIRTUAL_ACCOUNT_CONFIGURED' ($serviceConfig -match 'SERVICE_START_NAME\s*:\s*NT SERVICE\\TokenSaverPhone02Supervisor')
  & sc.exe sidtype $service unrestricted|Out-Null
  if($LASTEXITCODE -ne 0){throw 'SUPERVISOR_SERVICE_SIDTYPE_FAILED'}
  $sidOutput=(& sc.exe showsid $service 2>&1|Out-String)
@@ -295,7 +298,8 @@ try{
  if($LASTEXITCODE -ne 0){throw 'SUPERVISOR_SERVICE_START_FAILED'}
  $svcLog=$config+'.log'
  Wait-LogMarker $svcLog 'CREDENTIAL_PROVISIONING_PIPE=READY' 30|Out-Null
- Mark 'LOCAL_SERVICE' ((Get-Content $svcLog -Raw) -match 'LOCAL_SERVICE=PASS')
+ Mark 'SERVICE_ACCOUNT' ((Get-Content $svcLog -Raw) -match 'SERVICE_ACCOUNT=PASS')
+ Mark 'SERVICE_SID_AS_USER' ((Get-Content $svcLog -Raw) -match 'SERVICE_SID_AS_USER=PASS')
  Mark 'SERVICE_SID' ((Get-Content $svcLog -Raw) -match 'SERVICE_SID=PASS')
  Mark 'CREDENTIAL_STORE_INTEGRATED' ((Get-Content $svcLog -Raw) -match 'CREDENTIAL_STORE_INTEGRATED=PASS')
 
@@ -426,36 +430,36 @@ finally{
  Remove-Item Env:PGPASSWORD,Env:KC_BOOTSTRAP_ADMIN_USERNAME,Env:KC_BOOTSTRAP_ADMIN_PASSWORD,Env:KC_DB_PASSWORD,Env:KC_DB_URL_HOST,Env:KC_DB_URL_PORT,Env:KC_DB_URL_DATABASE,Env:KC_DB_USERNAME,Env:KC_DB,Env:KC_HTTP_ENABLED,Env:KC_HTTPS_CERTIFICATE_FILE,Env:KC_HTTPS_CERTIFICATE_KEY_FILE,Env:KC_HTTPS_PORT,Env:KC_HOSTNAME,Env:KC_HOSTNAME_STRICT -ErrorAction SilentlyContinue
  $adminToken=$null;$adminResponse=$null;$secretInfo=$null;$oidcClientSecret=$null;$adminPassword=$null;$pgPassword=$null
  $serviceBody=if($svcLog -and (Test-Path $svcLog)){Get-Content $svcLog -Raw}else{''}
- $required=@('CREDENTIAL_STORE_INTEGRATED=PASS','LOCAL_SERVICE=PASS','SERVICE_SID=PASS','CREDENTIAL_PROVISIONED=PASS','CREDENTIAL_PROVISIONING_ADMIN_ONLY=PASS','CREDENTIAL_STORE_READ=PASS','CREDENTIAL_PROTECTED=PASS','DPAPI_NG_SERVICE_SID_BOUND=PASS','OIDC_SECRET_BUFFER_ZEROED=PASS','KEYCLOAK_HTTPS=PASS','OIDC_DISCOVERY=PASS','OIDC_ISSUER_VALID=PASS','CLIENT_CREDENTIALS=PASS','TOKEN_ACQUIRED=PASS','TOKEN_SIGNATURE=PASS','TOKEN_ISSUER=PASS','TOKEN_AUDIENCE=PASS','TOKEN_SCOPE=PASS','TOKEN_EXPIRY=PASS','TOKEN_MEMORY_ONLY=PASS','NEGATIVE_WRONG_SECRET=PASS','NEGATIVE_WRONG_CLIENT=PASS','NEGATIVE_INVALID_SCOPE=PASS','NEGATIVE_BAD_ENDPOINT=PASS','NEGATIVE_TLS=PASS','NEGATIVE_KEYCLOAK_UNAVAILABLE=PASS','NEGATIVE_MALFORMED_RESPONSE=PASS','SUPERVISOR_OIDC_TOKEN_EXCHANGE=PASS','RPC_AUTH_EXCHANGE_CALLED=NO','TOKEN_MEMORY_ZEROED=PASS','CREDENTIAL_REMOVE=PASS','CLEANUP=PASS','R5_VERDICT=PASS')
+ $required=@('CREDENTIAL_STORE_INTEGRATED=PASS','SERVICE_ACCOUNT=PASS','SERVICE_SID_AS_USER=PASS','SERVICE_SID=PASS','CREDENTIAL_PROVISIONED=PASS','CREDENTIAL_PROVISIONING_ADMIN_ONLY=PASS','CREDENTIAL_STORE_READ=PASS','CREDENTIAL_PROTECTED=PASS','DPAPI_NG_PROTECTION_SCOPE=LOCAL_USER_SERVICE_SID','DPAPI_NG_SERVICE_SID_BOUND=PASS','OIDC_SECRET_BUFFER_ZEROED=PASS','KEYCLOAK_HTTPS=PASS','OIDC_DISCOVERY=PASS','OIDC_ISSUER_VALID=PASS','CLIENT_CREDENTIALS=PASS','TOKEN_ACQUIRED=PASS','TOKEN_SIGNATURE=PASS','TOKEN_ISSUER=PASS','TOKEN_AUDIENCE=PASS','TOKEN_SCOPE=PASS','TOKEN_EXPIRY=PASS','TOKEN_MEMORY_ONLY=PASS','NEGATIVE_WRONG_SECRET=PASS','NEGATIVE_WRONG_CLIENT=PASS','NEGATIVE_INVALID_SCOPE=PASS','NEGATIVE_BAD_ENDPOINT=PASS','NEGATIVE_TLS=PASS','NEGATIVE_KEYCLOAK_UNAVAILABLE=PASS','NEGATIVE_MALFORMED_RESPONSE=PASS','SUPERVISOR_OIDC_TOKEN_EXCHANGE=PASS','RPC_AUTH_EXCHANGE_CALLED=NO','TOKEN_MEMORY_ZEROED=PASS','CREDENTIAL_REMOVE=PASS','CLEANUP=PASS','R5_VERDICT=PASS')
  $allServiceMarkers=$true
  foreach($marker in $required){if(-not $serviceBody.Contains($marker)){$allServiceMarkers=$false}}
  if($svcLog -and (Test-Path $svcLog)){Copy-Item $svcLog (Join-Path $evidence 'supervisor-r5.log') -Force}
  if($clientLog -and (Test-Path $clientLog)){Copy-Item $clientLog (Join-Path $evidence 'supervisor-client-common.log') -Force}
  try{
   if(Test-Path $clientLog){Remove-Item $clientLog -Force}
-  if(Test-Path $root){
-   for($attempt=1;$attempt -le 10 -and (Test-Path $root);$attempt++){
+  if(Test-Path -LiteralPath $root){
+   for($attempt=1;$attempt -le 10 -and (Test-Path -LiteralPath $root);$attempt++){
     $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
     foreach($rp in $remainingRootProcesses){Stop-Process -Id $rp.ProcessId -Force -ErrorAction SilentlyContinue}
     Start-Sleep -Seconds 3
-    try{Remove-Item $root -Recurse -Force -ErrorAction Stop}catch{
+    try{Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop}catch{
      $errText=[string]$_.Exception.Message
      $errText=$errText -replace '(?i)(password|secret|token|credential)\s*[:=]\s*[^\s,;]+','$1=[REDACTED]'
      Write-Host ('TEMP_DIRECTORY_REMOVE_ATTEMPT='+$attempt+';ERROR='+$errText)
      $lockedPath=$_.TargetObject
      if($lockedPath){Write-Host ('TEMP_DIRECTORY_LOCKED_TARGET='+$lockedPath)}
-     $remainingFiles=@(Get-ChildItem $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 15 -ExpandProperty FullName)
+     $remainingFiles=@(Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 15 -ExpandProperty FullName)
      foreach($remain in $remainingFiles){Write-Host ('TEMP_DIRECTORY_REMAINING_FILE='+$remain)}
      $rootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
      foreach($rp in $rootProcesses){Write-Host ('TEMP_DIRECTORY_REMAINING_PROCESS='+$rp.ProcessId+':'+$rp.Name)}
     }
    }
   }
-  $tempDirectoryRemoved=(-not(Test-Path $root))
+  $tempDirectoryRemoved=(-not(Test-Path -LiteralPath $root))
   if(-not $tempDirectoryRemoved){
    $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
    foreach($rp in $remainingRootProcesses){Write-Host ('TEMP_DIRECTORY_REMAINING_PROCESS='+$rp.ProcessId+':'+$rp.Name)}
-   $remainingFiles=@(Get-ChildItem $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 20 -ExpandProperty FullName)
+   $remainingFiles=@(Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 20 -ExpandProperty FullName)
    foreach($remain in $remainingFiles){Write-Host ('TEMP_DIRECTORY_REMAINING_FILE='+$remain)}
   }
   $cleanup.Add('TEMP_DIRECTORY_REMOVED='+$(if($tempDirectoryRemoved){'PASS'}else{'FAIL'}))
@@ -463,23 +467,24 @@ finally{
   $tempCleanupError=[string]$_.Exception.Message
   $tempCleanupError=$tempCleanupError -replace '(?i)(password|secret|token|credential)\s*[:=]\s*[^\s,;]+','$1=[REDACTED]'
   Write-Host ('TEMP_DIRECTORY_CLEANUP_ERROR_TYPE='+$_.Exception.GetType().FullName)
+  Write-Host ('TEMP_DIRECTORY_CLEANUP_ERROR_LINE='+$_.InvocationInfo.ScriptLineNumber)
   Write-Host ('TEMP_DIRECTORY_CLEANUP_ERROR='+$tempCleanupError)
   $cleanup.Add('TEMP_DIRECTORY_REMOVED=FAIL')
  }
- if(Test-Path $root){
+ if(Test-Path -LiteralPath $root){
   try{
    $null=& cmd.exe /c ('rmdir /s /q "'+$root+'"') 2>&1
    $cmdExit=$LASTEXITCODE
    Write-Host ('TEMP_DIRECTORY_CMD_RMDIR_EXIT='+$cmdExit)
   }catch{Write-Host ('TEMP_DIRECTORY_CMD_RMDIR=ERROR')}
-  if(-not(Test-Path $root)){
+  if(-not(Test-Path -LiteralPath $root)){
    $null=$cleanup.Remove('TEMP_DIRECTORY_REMOVED=FAIL')
    if($cleanup -notcontains 'TEMP_DIRECTORY_REMOVED=PASS'){$cleanup.Add('TEMP_DIRECTORY_REMOVED=PASS')}
   }
  }
  $cleanupResult=if($cleanup -match '=FAIL'){'FAIL'}else{'PASS'}
  $cleanup.Add('CLEANUP='+$cleanupResult)
- $final=($null -eq $failure -and $cleanupResult -eq 'PASS' -and $checks -contains 'R4_APP_CONTAINER_EVIDENCE=PASS' -and $allServiceMarkers -and $checks -contains 'KEYCLOAK_CLIENT_CONFIDENTIAL=PASS' -and $checks -contains 'KEYCLOAK_SERVICE_ACCOUNT_ENABLED=PASS' -and $checks -contains 'KEYCLOAK_SCOPE_AND_AUDIENCE_CONFIGURED=PASS' -and $checks -contains 'KEYCLOAK_POSTGRES_REALM_PERSISTED=PASS' -and $checks -contains 'OIDC_JWKS_RSA_PRESENT=PASS' -and $checks -contains 'KEYCLOAK_HTTP_DISABLED=PASS' -and $checks -contains 'KEYCLOAK_STOPPED_FOR_NEGATIVE_PROBES=PASS' -and $checks -contains 'BAD_TLS_PROBE_LISTENER_READY=PASS' -and $checks -contains 'SUPERVISOR_OIDC_R5_VERDICT=PASS' -and $checks -contains 'RPC_TOKEN_EXPOSURE=PASS' -and $checks -contains 'COMMON_PROCESS_REJECT=PASS' -and $checks -contains 'COMMON_PROCESS_TEAM_ROOM_REJECT=PASS' -and $checks -contains 'CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS' -and $checks -contains 'TOKEN_LOG_EXPOSURE=PASS')
+ $final=($null -eq $failure -and $checks -contains 'SERVICE_VIRTUAL_ACCOUNT_CONFIGURED=PASS' -and $checks -contains 'SERVICE_ACCOUNT=PASS' -and $checks -contains 'SERVICE_SID_AS_USER=PASS' -and $cleanupResult -eq 'PASS' -and $checks -contains 'R4_APP_CONTAINER_EVIDENCE=PASS' -and $allServiceMarkers -and $checks -contains 'KEYCLOAK_CLIENT_CONFIDENTIAL=PASS' -and $checks -contains 'KEYCLOAK_SERVICE_ACCOUNT_ENABLED=PASS' -and $checks -contains 'KEYCLOAK_SCOPE_AND_AUDIENCE_CONFIGURED=PASS' -and $checks -contains 'KEYCLOAK_POSTGRES_REALM_PERSISTED=PASS' -and $checks -contains 'OIDC_JWKS_RSA_PRESENT=PASS' -and $checks -contains 'KEYCLOAK_HTTP_DISABLED=PASS' -and $checks -contains 'KEYCLOAK_STOPPED_FOR_NEGATIVE_PROBES=PASS' -and $checks -contains 'BAD_TLS_PROBE_LISTENER_READY=PASS' -and $checks -contains 'SUPERVISOR_OIDC_R5_VERDICT=PASS' -and $checks -contains 'RPC_TOKEN_EXPOSURE=PASS' -and $checks -contains 'COMMON_PROCESS_REJECT=PASS' -and $checks -contains 'COMMON_PROCESS_TEAM_ROOM_REJECT=PASS' -and $checks -contains 'CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS' -and $checks -contains 'TOKEN_LOG_EXPOSURE=PASS')
  $summary=@(
   'branch='+$env:GITHUB_REF
   'sha='+$env:GITHUB_SHA
