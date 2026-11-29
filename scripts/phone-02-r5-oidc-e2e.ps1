@@ -59,7 +59,7 @@ function Wait-TcpPort([string]$hostName,[int]$port,[int]$seconds=30,[bool]$expec
 }
 function Stop-Keycloak($process,[string]$kcHomePath){
  if($kcHomePath){
-  $children=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.Contains($kcHomePath)})
+  $children=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($kcHomePath,[StringComparison]::OrdinalIgnoreCase) -ge 0})
   foreach($child in $children){Stop-Process -Id $child.ProcessId -Force -ErrorAction SilentlyContinue}
  }
  if($process -and (Get-Process -Id $process.Id -ErrorAction SilentlyContinue)){Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue}
@@ -98,7 +98,7 @@ function Start-R5Keycloak([string]$kcBat,[string]$kcHomePath,[string]$cert,[stri
  $env:KC_DB='postgres';$env:KC_DB_URL_HOST='127.0.0.1';$env:KC_DB_URL_PORT='5432';$env:KC_DB_URL_DATABASE=$pgDatabase
  $env:KC_DB_USERNAME='postgres';$env:KC_DB_PASSWORD=$pgPassword
  if($bootstrapAdmin){$env:KC_BOOTSTRAP_ADMIN_USERNAME=$adminUser;$env:KC_BOOTSTRAP_ADMIN_PASSWORD=$adminPassword}
- $kcArgs=@('start-dev','--db=postgres','--http-enabled=false','--hostname-strict=true','--https-port=8443',"--https-certificate-file=$certPath","--https-certificate-key-file=$keyPath")
+ $kcArgs=@('start','--db=postgres','--http-enabled=false','--hostname=https://keycloak.p238.test:8443','--hostname-strict=true','--https-port=8443',"--https-certificate-file=$certPath","--https-certificate-key-file=$keyPath")
  if($importRealm){$kcArgs+='--import-realm'}
  $stamp=Get-Date -Format 'HHmmss'
  $out=Join-Path $root ('keycloak-'+$stamp+'.stdout.log')
@@ -210,10 +210,11 @@ try{
   Write-Host ('HTTP_PORT_8080_LISTENER=PID:'+ $listener.OwningProcess + ';PROCESS:'+ $ownerName)
   if(-not $owner -or [string]::IsNullOrWhiteSpace([string]$owner.CommandLine)){
    $httpListenerOwnerUnknown=$true
-  }elseif($owner.CommandLine.Contains($kcHome)){$kcHttpListener=$true}
+  }elseif($owner.CommandLine.IndexOf($kcHome,[StringComparison]::OrdinalIgnoreCase) -ge 0){$kcHttpListener=$true}
  }
  Mark 'KEYCLOAK_HTTP_LISTENER_OWNER_UNKNOWN' (-not $httpListenerOwnerUnknown)
- Mark 'KEYCLOAK_HTTP_DISABLED' (-not $kcHttpListener -and -not $httpListenerOwnerUnknown)
+ $httpPortClosed=Wait-TcpPort '127.0.0.1' 8080 10 $false
+ Mark 'KEYCLOAK_HTTP_DISABLED' ($httpPortClosed -and -not $kcHttpListener -and -not $httpListenerOwnerUnknown)
  $discovery=Invoke-RestMethod -Uri "$issuer/.well-known/openid-configuration" -TimeoutSec 15
  Mark 'OIDC_DISCOVERY' ($discovery.issuer -ceq $issuer -and $discovery.token_endpoint -ceq "$issuer/protocol/openid-connect/token" -and $discovery.jwks_uri -ceq "$issuer/protocol/openid-connect/certs")
  Mark 'OIDC_ISSUER_VALID' ($discovery.issuer -ceq $issuer)
@@ -378,7 +379,7 @@ finally{
  $cleanup.Add('BAD_TLS_PROCESS_CLEANUP='+$(if($badTlsClosed -and $badTlsAbsent){'PASS'}else{'FAIL'}))
  if($keycloakProcess){Stop-Keycloak $keycloakProcess $kcHome}
  $keycloakClosed=Wait-TcpPort '127.0.0.1' 8443 30 $false
- $kcRemaining=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $kcHome -and $_.CommandLine.Contains($kcHome)})
+ $kcRemaining=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $kcHome -and $_.CommandLine.IndexOf($kcHome,[StringComparison]::OrdinalIgnoreCase) -ge 0})
  $cleanup.Add('KEYCLOAK_PROCESS_CLEANUP='+$(if($keycloakClosed -and $kcRemaining.Count -eq 0){'PASS'}else{'FAIL'}))
  if($pgService){
   try{
@@ -431,7 +432,7 @@ finally{
   if(Test-Path $clientLog){Remove-Item $clientLog -Force}
   if(Test-Path $root){
    for($attempt=1;$attempt -le 10 -and (Test-Path $root);$attempt++){
-    $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.Contains($root)})
+    $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
     foreach($rp in $remainingRootProcesses){Stop-Process -Id $rp.ProcessId -Force -ErrorAction SilentlyContinue}
     Start-Sleep -Seconds 3
     try{Remove-Item $root -Recurse -Force -ErrorAction Stop}catch{
@@ -442,12 +443,19 @@ finally{
      if($lockedPath){Write-Host ('TEMP_DIRECTORY_LOCKED_TARGET='+$lockedPath)}
      $remainingFiles=@(Get-ChildItem $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 15 -ExpandProperty FullName)
      foreach($remain in $remainingFiles){Write-Host ('TEMP_DIRECTORY_REMAINING_FILE='+$remain)}
-     $rootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.Contains($root)})
+     $rootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
      foreach($rp in $rootProcesses){Write-Host ('TEMP_DIRECTORY_REMAINING_PROCESS='+$rp.ProcessId+':'+$rp.Name)}
     }
    }
   }
-  $cleanup.Add('TEMP_DIRECTORY_REMOVED='+$(if(-not(Test-Path $root)){'PASS'}else{'FAIL'}))
+  $tempDirectoryRemoved=(-not(Test-Path $root))
+  if(-not $tempDirectoryRemoved){
+   $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})
+   foreach($rp in $remainingRootProcesses){Write-Host ('TEMP_DIRECTORY_REMAINING_PROCESS='+$rp.ProcessId+':'+$rp.Name)}
+   $remainingFiles=@(Get-ChildItem $root -File -Recurse -Force -ErrorAction SilentlyContinue|Select-Object -First 20 -ExpandProperty FullName)
+   foreach($remain in $remainingFiles){Write-Host ('TEMP_DIRECTORY_REMAINING_FILE='+$remain)}
+  }
+  $cleanup.Add('TEMP_DIRECTORY_REMOVED='+$(if($tempDirectoryRemoved){'PASS'}else{'FAIL'}))
  }catch{$cleanup.Add('TEMP_DIRECTORY_REMOVED=FAIL')}
  $cleanupResult=if($cleanup -match '=FAIL'){'FAIL'}else{'PASS'}
  $cleanup.Add('CLEANUP='+$cleanupResult)
