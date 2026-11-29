@@ -472,9 +472,12 @@ finally{
    $cmdExit=$LASTEXITCODE
    Write-Host ('TEMP_DIRECTORY_CMD_RMDIR_EXIT='+$cmdExit)
   }catch{Write-Host ('TEMP_DIRECTORY_CMD_RMDIR=ERROR')}
-  if(-not(Test-Path $root)){$cleanup.Add('TEMP_DIRECTORY_REMOVED=PASS')}
+  if(-not(Test-Path $root)){
+   $null=$cleanup.Remove('TEMP_DIRECTORY_REMOVED=FAIL')
+   if($cleanup -notcontains 'TEMP_DIRECTORY_REMOVED=PASS'){$cleanup.Add('TEMP_DIRECTORY_REMOVED=PASS')}
+  }
  }
- $cleanupResult=if($cleanup -match '=FAIL' -and $cleanup -notcontains 'TEMP_DIRECTORY_REMOVED=PASS'){'FAIL'}else{'PASS'}
+ $cleanupResult=if($cleanup -match '=FAIL'){'FAIL'}else{'PASS'}
  $cleanup.Add('CLEANUP='+$cleanupResult)
  $final=($null -eq $failure -and $cleanupResult -eq 'PASS' -and $checks -contains 'R4_APP_CONTAINER_EVIDENCE=PASS' -and $allServiceMarkers -and $checks -contains 'KEYCLOAK_CLIENT_CONFIDENTIAL=PASS' -and $checks -contains 'KEYCLOAK_SERVICE_ACCOUNT_ENABLED=PASS' -and $checks -contains 'KEYCLOAK_SCOPE_AND_AUDIENCE_CONFIGURED=PASS' -and $checks -contains 'KEYCLOAK_POSTGRES_REALM_PERSISTED=PASS' -and $checks -contains 'OIDC_JWKS_RSA_PRESENT=PASS' -and $checks -contains 'KEYCLOAK_HTTP_DISABLED=PASS' -and $checks -contains 'KEYCLOAK_STOPPED_FOR_NEGATIVE_PROBES=PASS' -and $checks -contains 'BAD_TLS_PROBE_LISTENER_READY=PASS' -and $checks -contains 'SUPERVISOR_OIDC_R5_VERDICT=PASS' -and $checks -contains 'RPC_TOKEN_EXPOSURE=PASS' -and $checks -contains 'COMMON_PROCESS_REJECT=PASS' -and $checks -contains 'COMMON_PROCESS_TEAM_ROOM_REJECT=PASS' -and $checks -contains 'CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS' -and $checks -contains 'TOKEN_LOG_EXPOSURE=PASS')
  $summary=@(
