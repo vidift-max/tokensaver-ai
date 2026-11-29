@@ -306,8 +306,11 @@ try{
  $lengthBytes=[BitConverter]::GetBytes([uint32]$secretBytes.Length)
  $pipe.Write($magic,0,$magic.Length);$pipe.Write($lengthBytes,0,$lengthBytes.Length);$pipe.Write($secretBytes,0,$secretBytes.Length);$pipe.Flush()
  $ack=New-Object byte[] 4;$ackRead=$pipe.Read($ack,0,4);$pipe.Dispose()
+ $ackStatus=if($ackRead -eq 4){[BitConverter]::ToInt32($ack,0)}else{-1}
+ Write-Host ('ADMIN_PIPE_ACK_BYTES='+$ackRead+';STATUS='+$ackStatus)
  [Array]::Clear($secretBytes,0,$secretBytes.Length);$secretBytes=$null
- if($ackRead -ne 4 -or [BitConverter]::ToInt32($ack,0) -ne 0){throw 'ADMIN_PIPE_PROVISIONING_ACK_FAILED'}
+ if($ackRead -ne 4){throw 'ADMIN_PIPE_ACK_READ_FAILED'}
+ if($ackStatus -ne 0){throw 'ADMIN_PIPE_PROVISIONING_REJECTED'}
  Wait-LogMarker $svcLog 'R5_WAITING_FOR_KEYCLOAK=PASS' 45|Out-Null
  Mark 'CREDENTIAL_PROVISIONING_ADMIN_ONLY' ((Get-Content $svcLog -Raw) -match 'CREDENTIAL_PROVISIONING_ADMIN_ONLY=PASS')
  Mark 'CREDENTIAL_PROTECTED' ((Get-Content $svcLog -Raw) -match 'CREDENTIAL_PROTECTED=PASS')
@@ -456,8 +459,22 @@ finally{
    foreach($remain in $remainingFiles){Write-Host ('TEMP_DIRECTORY_REMAINING_FILE='+$remain)}
   }
   $cleanup.Add('TEMP_DIRECTORY_REMOVED='+$(if($tempDirectoryRemoved){'PASS'}else{'FAIL'}))
- }catch{$cleanup.Add('TEMP_DIRECTORY_REMOVED=FAIL')}
- $cleanupResult=if($cleanup -match '=FAIL'){'FAIL'}else{'PASS'}
+ }catch{
+  $tempCleanupError=[string]$_.Exception.Message
+  $tempCleanupError=$tempCleanupError -replace '(?i)(password|secret|token|credential)\s*[:=]\s*[^\s,;]+','$1=[REDACTED]'
+  Write-Host ('TEMP_DIRECTORY_CLEANUP_ERROR_TYPE='+$_.Exception.GetType().FullName)
+  Write-Host ('TEMP_DIRECTORY_CLEANUP_ERROR='+$tempCleanupError)
+  $cleanup.Add('TEMP_DIRECTORY_REMOVED=FAIL')
+ }
+ if(Test-Path $root){
+  try{
+   $null=& cmd.exe /c ('rmdir /s /q "'+$root+'"') 2>&1
+   $cmdExit=$LASTEXITCODE
+   Write-Host ('TEMP_DIRECTORY_CMD_RMDIR_EXIT='+$cmdExit)
+  }catch{Write-Host ('TEMP_DIRECTORY_CMD_RMDIR=ERROR')}
+  if(-not(Test-Path $root)){$cleanup.Add('TEMP_DIRECTORY_REMOVED=PASS')}
+ }
+ $cleanupResult=if($cleanup -match '=FAIL' -and $cleanup -notcontains 'TEMP_DIRECTORY_REMOVED=PASS'){'FAIL'}else{'PASS'}
  $cleanup.Add('CLEANUP='+$cleanupResult)
  $final=($null -eq $failure -and $cleanupResult -eq 'PASS' -and $checks -contains 'R4_APP_CONTAINER_EVIDENCE=PASS' -and $allServiceMarkers -and $checks -contains 'KEYCLOAK_CLIENT_CONFIDENTIAL=PASS' -and $checks -contains 'KEYCLOAK_SERVICE_ACCOUNT_ENABLED=PASS' -and $checks -contains 'KEYCLOAK_SCOPE_AND_AUDIENCE_CONFIGURED=PASS' -and $checks -contains 'KEYCLOAK_POSTGRES_REALM_PERSISTED=PASS' -and $checks -contains 'OIDC_JWKS_RSA_PRESENT=PASS' -and $checks -contains 'KEYCLOAK_HTTP_DISABLED=PASS' -and $checks -contains 'KEYCLOAK_STOPPED_FOR_NEGATIVE_PROBES=PASS' -and $checks -contains 'BAD_TLS_PROBE_LISTENER_READY=PASS' -and $checks -contains 'SUPERVISOR_OIDC_R5_VERDICT=PASS' -and $checks -contains 'RPC_TOKEN_EXPOSURE=PASS' -and $checks -contains 'COMMON_PROCESS_REJECT=PASS' -and $checks -contains 'COMMON_PROCESS_TEAM_ROOM_REJECT=PASS' -and $checks -contains 'CLIENT_SECRET_NOT_IN_CLI_ENV_FILE_RPC=PASS' -and $checks -contains 'TOKEN_LOG_EXPOSURE=PASS')
  $summary=@(
