@@ -76,11 +76,20 @@ bool SidEqualsWellKnown(PSID sid,WELL_KNOWN_SID_TYPE type) {
 bool CurrentTokenHasEnabledServiceSid(const std::wstring& serviceSid) {
     PSID expected=nullptr;if(!ConvertStringSidToSidW(serviceSid.c_str(),&expected))return false;
     HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){LocalFree(expected);return false;}
-    DWORD needed=0;GetTokenInformation(token,TokenGroups,nullptr,0,&needed);
-    std::vector<BYTE> buffer(needed);bool found=false;
-    if(needed&&GetTokenInformation(token,TokenGroups,buffer.data(),needed,&needed)){
-        auto* groups=reinterpret_cast<TOKEN_GROUPS*>(buffer.data());
-        for(DWORD i=0;i<groups->GroupCount;i++)if(EqualSid(groups->Groups[i].Sid,expected)&&(groups->Groups[i].Attributes&SE_GROUP_ENABLED)){found=true;break;}
+    // Accept the exact service virtual-account SID as TokenUser; otherwise require an enabled service-SID group.
+    DWORD userNeeded=0;GetTokenInformation(token,TokenUser,nullptr,0,&userNeeded);
+    std::vector<BYTE> userBuffer(userNeeded);bool found=false;
+    if(userNeeded&&GetTokenInformation(token,TokenUser,userBuffer.data(),userNeeded,&userNeeded)){
+        auto* user=reinterpret_cast<TOKEN_USER*>(userBuffer.data());
+        found=EqualSid(user->User.Sid,expected)!=FALSE;
+    }
+    if(!found){
+        DWORD groupNeeded=0;GetTokenInformation(token,TokenGroups,nullptr,0,&groupNeeded);
+        std::vector<BYTE> groupBuffer(groupNeeded);
+        if(groupNeeded&&GetTokenInformation(token,TokenGroups,groupBuffer.data(),groupNeeded,&groupNeeded)){
+            auto* groups=reinterpret_cast<TOKEN_GROUPS*>(groupBuffer.data());
+            for(DWORD i=0;i<groups->GroupCount;i++)if(EqualSid(groups->Groups[i].Sid,expected)&&(groups->Groups[i].Attributes&SE_GROUP_ENABLED)){found=true;break;}
+        }
     }
     CloseHandle(token);LocalFree(expected);return found;
 }

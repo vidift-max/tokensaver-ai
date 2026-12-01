@@ -436,7 +436,7 @@ finally{
  if($svcLog -and (Test-Path $svcLog)){Copy-Item $svcLog (Join-Path $evidence 'supervisor-r5.log') -Force}
  if($clientLog -and (Test-Path $clientLog)){Copy-Item $clientLog (Join-Path $evidence 'supervisor-client-common.log') -Force}
  try{
-  if(Test-Path $clientLog){Remove-Item $clientLog -Force}
+  if($clientLog -and (Test-Path -LiteralPath $clientLog)){Remove-Item -LiteralPath $clientLog -Force}
   if(Test-Path -LiteralPath $root){
    for($attempt=1;$attempt -le 10 -and (Test-Path -LiteralPath $root);$attempt++){
     $remainingRootProcesses=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object {$_.CommandLine -and $_.CommandLine.IndexOf($root,[StringComparison]::OrdinalIgnoreCase) -ge 0})

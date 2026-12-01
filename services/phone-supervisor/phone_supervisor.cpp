@@ -69,7 +69,31 @@ static LONG WINAPI SupervisorUnhandledException(EXCEPTION_POINTERS*e){
 static std::wstring ReadValue(const std::wstring&key){std::wifstream f(gConfigPath);std::wstring line,prefix=key+L"=";while(std::getline(f,line))if(line.rfind(prefix,0)==0)return line.substr(prefix.size());return L"";}
 static std::wstring SidText(PSID sid){if(!sid)return L"";LPWSTR p=nullptr;if(!ConvertSidToStringSidW(sid,&p))return L"";std::wstring s=p;LocalFree(p);return s;}
 static bool TokenInfo(HANDLE token,TOKEN_INFORMATION_CLASS cls,std::vector<BYTE>&out){DWORD n=0;GetTokenInformation(token,cls,nullptr,0,&n);if(!n)return false;out.resize(n);return GetTokenInformation(token,cls,out.data(),n,&n)!=FALSE;}
-static bool ServiceSidInToken(){PSID sid=nullptr;if(!ConvertStringSidToSidW(gServiceSid.c_str(),&sid))return false;HANDLE token=nullptr;bool found=false;if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){std::vector<BYTE>b;if(TokenInfo(token,TokenGroups,b)){auto groups=reinterpret_cast<TOKEN_GROUPS*>(b.data());for(DWORD i=0;i<groups->GroupCount;i++)if(EqualSid(groups->Groups[i].Sid,sid)){found=true;break;}}CloseHandle(token);}LocalFree(sid);return found;}
+static bool ServiceSidInToken(){
+ PSID sid=nullptr;
+ if(!ConvertStringSidToSidW(gServiceSid.c_str(),&sid))return false;
+ HANDLE token=nullptr;bool found=false;
+ if(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){
+  // A virtual service account can carry its service SID as TokenUser, not TokenGroups.
+  std::vector<BYTE> userBuffer;
+  if(TokenInfo(token,TokenUser,userBuffer)){
+   auto user=reinterpret_cast<TOKEN_USER*>(userBuffer.data());
+   found=EqualSid(user->User.Sid,sid)!=FALSE;
+  }
+  if(!found){
+   std::vector<BYTE> groupBuffer;
+   if(TokenInfo(token,TokenGroups,groupBuffer)){
+    auto groups=reinterpret_cast<TOKEN_GROUPS*>(groupBuffer.data());
+    for(DWORD i=0;i<groups->GroupCount;i++){
+     if(EqualSid(groups->Groups[i].Sid,sid)&&(groups->Groups[i].Attributes&SE_GROUP_ENABLED)){found=true;break;}
+    }
+   }
+  }
+  CloseHandle(token);
+ }
+ LocalFree(sid);
+ return found;
+}
 static bool CurrentProcessIsServiceSidAccount(){
  PSID expected=nullptr;if(!ConvertStringSidToSidW(gServiceSid.c_str(),&expected))return false;
  HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){LocalFree(expected);return false;}

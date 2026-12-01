@@ -170,6 +170,7 @@ jobs:
           if ($provision -notmatch '(?s)ReadExact\(pipe,magic,1,stopEvent\).*?ImpersonateNamedPipeClient\(pipe\)') { throw 'F4_PIPE_CLIENT_DATA_BEFORE_IMPERSONATION_STATIC_FAIL' }
           if (-not $store.Contains('L"LOCAL=user"') -or -not $store.Contains('CurrentTokenUserSidMatchesServiceSid') -or -not $store.Contains('SERVICE_SID_NOT_PRIMARY_USER') -or $store.Contains('L"SID="+serviceSid')) { throw 'R5_DPAPI_NG_VIRTUAL_ACCOUNT_BINDING_STATIC_FAIL' }
           if (-not $supervisor.Contains('CurrentProcessIsServiceSidAccount') -or -not $supervisor.Contains('SERVICE_SID_AS_USER=PASS') -or $supervisor.Contains('CurrentProcessIsLocalService')) { throw 'R5_SERVICE_SID_PRIMARY_ACCOUNT_STATIC_FAIL' }
+          if ($supervisor -notmatch '(?s)ServiceSidInToken\(\).*?TokenInfo\(token,TokenUser' -or $store -notmatch '(?s)CurrentTokenHasEnabledServiceSid.*?GetTokenInformation\(token,TokenUser') { throw 'R5_VIRTUAL_ACCOUNT_TOKENUSER_FALLBACK_STATIC_FAIL' }
           if (-not $harness.Contains('NT SERVICE\TokenSaverPhone02Supervisor') -or $harness.Contains('NT AUTHORITY\LocalService')) { throw 'R5_SERVICE_VIRTUAL_ACCOUNT_CONFIG_STATIC_FAIL' }
           if ($provision.Contains('S-1-5-19')) { throw 'R5_PROVISION_PIPE_LOCAL_SERVICE_ACE_STATIC_FAIL' }
           if ($supervisor -notmatch 'SUPERVISOR_OIDC_TOKEN_EXCHANGE=PASS' -or $supervisor -notmatch 'RPC_AUTH_EXCHANGE_CALLED=NO') { throw 'F2_OIDC_RPC_MARKERS_STATIC_FAIL' }
@@ -181,7 +182,7 @@ jobs:
           if (-not $workflow.Contains("if: steps.r5-static-gates.outcome == 'success'") -or -not $workflow.Contains("if: always() && steps.r5-static-gates.outcome == 'success'")) { throw 'R5_RUNTIME_GUARD_MISSING' }
           if ($rpcIdl -notmatch 'void TeamRoomScenario' -or $rpcIdl -match 'void TeamRoomScenario\([^)]*(token|secret|bearer|operator_key|ai_phone_id|credential)' -or $rpcClient -match 'OIDC_ACCESS_TOKEN|CLIENT_SECRET|ENDPOINT_CREDENTIAL|OPERATOR_KEY|AI_PHONE_ID') { throw 'OIDC_RPC_SECRET_OR_CALLER_ID_BOUNDARY_STATIC_FAIL' }
           if ($supervisor -notmatch 'TEAM_ROOM_AUTH_EXCHANGE_CALLED=NO' -or $supervisor -notmatch 'realTeamRoomSessionAuthenticated=false' -or $supervisor -notmatch 'RPC_AUTH_EXCHANGE_CALLED=NO') { throw 'OIDC_RPC_BINDING_NOT_IMPLEMENTED_MARKERS_MISSING' }
-          @('F1_REVERTTOSELF=PASS','F2_OIDC_RPC_MARKERS=PASS','F3_HTTP_OWNER_FAIL_CLOSED=PASS','F4_PIPE_CLIENT_DATA_BEFORE_IMPERSONATION=PASS','DPAPI_NG_VIRTUAL_ACCOUNT_BINDING=PASS','R5_SERVICE_VIRTUAL_ACCOUNT=PASS','IDENTITY_BINDING_STATIC=PASS','OIDC_RPC_SECRET_BOUNDARY_STATIC=PASS','R5_TLS_RELATIVE_PATH=PASS','OIDC_RPC_BINDING=NOT_IMPLEMENTED','R5_RUNTIME_GUARD=PASS') | Out-File "$env:RUNNER_TEMP/r5-static-gates.txt"
+          @('F1_REVERTTOSELF=PASS','F2_OIDC_RPC_MARKERS=PASS','F3_HTTP_OWNER_FAIL_CLOSED=PASS','F4_PIPE_CLIENT_DATA_BEFORE_IMPERSONATION=PASS','DPAPI_NG_VIRTUAL_ACCOUNT_BINDING=PASS','R5_SERVICE_VIRTUAL_ACCOUNT=PASS','R5_VIRTUAL_ACCOUNT_TOKENUSER_FALLBACK=PASS','IDENTITY_BINDING_STATIC=PASS','OIDC_RPC_SECRET_BOUNDARY_STATIC=PASS','R5_TLS_RELATIVE_PATH=PASS','OIDC_RPC_BINDING=NOT_IMPLEMENTED','R5_RUNTIME_GUARD=PASS') | Out-File "$env:RUNNER_TEMP/r5-static-gates.txt"
       - name: Run real R5 HTTPS Keycloak client_credentials and DPAPI-NG integration
         if: steps.r5-static-gates.outcome == 'success'
         shell: pwsh
