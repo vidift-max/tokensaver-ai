@@ -93,8 +93,9 @@ function Start-R5Keycloak([string]$kcBat,[string]$kcHomePath,[string]$cert,[stri
  Copy-Item -LiteralPath $cert -Destination $certTarget -Force
  Copy-Item -LiteralPath $key -Destination $keyTarget -Force
  if(-not(Test-Path $certTarget) -or -not(Test-Path $keyTarget)){throw 'KEYCLOAK_TLS_FILES_NOT_COPIED'}
- $certPath='conf/phone02-r5-server.crt'
- $keyPath='conf/phone02-r5-server.key'
+ $certPath=([IO.Path]::GetFullPath($certTarget)).Replace('\\','/')
+ $keyPath=([IO.Path]::GetFullPath($keyTarget)).Replace('\\','/')
+ if(-not [IO.Path]::IsPathRooted($certPath) -or -not [IO.Path]::IsPathRooted($keyPath)){throw 'KEYCLOAK_TLS_PATH_NOT_ABSOLUTE'}
  $env:KC_HOSTNAME='https://keycloak.p238.test:8443';$env:KC_HOSTNAME_STRICT='true'
  $env:KC_DB='postgres';$env:KC_DB_URL_HOST='127.0.0.1';$env:KC_DB_URL_PORT='5432';$env:KC_DB_URL_DATABASE=$pgDatabase
  $env:KC_DB_USERNAME='postgres';$env:KC_DB_PASSWORD=$pgPassword
