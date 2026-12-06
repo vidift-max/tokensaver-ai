@@ -88,8 +88,10 @@ function Start-R5Keycloak([string]$kcBat,[string]$kcHomePath,[string]$cert,[stri
  $env:KC_HEALTH_ENABLED='true';$env:KC_HTTP_ENABLED='false';$env:KC_HTTPS_PORT='8443'
  $confDir=Join-Path $kcHomePath 'conf'
  if(-not(Test-Path $confDir)){throw 'KEYCLOAK_CONF_DIRECTORY_MISSING'}
- $certTarget=Join-Path $confDir 'phone02-r5-server.crt'
- $keyTarget=Join-Path $confDir 'phone02-r5-server.key'
+ $certRelativePath='conf/phone02-r5-server.crt'
+ $keyRelativePath='conf/phone02-r5-server.key'
+ $certTarget=Join-Path $kcHomePath ($certRelativePath.Replace('/',[IO.Path]::DirectorySeparatorChar))
+ $keyTarget=Join-Path $kcHomePath ($keyRelativePath.Replace('/',[IO.Path]::DirectorySeparatorChar))
  Copy-Item -LiteralPath $cert -Destination $certTarget -Force
  Copy-Item -LiteralPath $key -Destination $keyTarget -Force
  if(-not(Test-Path $certTarget) -or -not(Test-Path $keyTarget)){throw 'KEYCLOAK_TLS_FILES_NOT_COPIED'}
